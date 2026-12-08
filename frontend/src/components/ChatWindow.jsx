@@ -35,14 +35,43 @@ function readFileAsAttachment(file) {
 }
 
 /**
- * Main conversation view displaying user/assistant messages (including 3-agent
- * side-by-side responses), attached images/files, loading indicator, and composer.
+ * Find the latest multi-agent outputs and their preceding user prompt in this chat.
+ */
+function findLatestMultiTurn(messages) {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg.role === "assistant" && msg.responses?.length > 0) {
+      let promptText = "";
+      let promptMessage = null;
+      for (let j = i - 1; j >= 0; j -= 1) {
+        if (messages[j].role === "user") {
+          promptText = messages[j].content || "";
+          promptMessage = messages[j];
+          break;
+        }
+      }
+      return {
+        responses: msg.responses,
+        promptText,
+        promptMessage,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Main conversation view with 4 separate mode tabs:
+ * Chat, N-Agents Simultaneous, Best Solution (MCTS), and Image.
  */
 export default function ChatWindow({
   messages,
+  bestSolutions,
   isLoading,
+  isMctsLoading,
   error,
   onSendMessage,
+  onRunMcts,
   config,
   onOpenSettings,
 }) {
@@ -55,7 +84,7 @@ export default function ChatWindow({
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
-  }, [messages, isLoading]);
+  }, [messages, bestSolutions, isLoading, isMctsLoading, mode]);
 
   async function handleFileChange(event) {
     const files = Array.from(event.target.files || []);
@@ -82,15 +111,25 @@ export default function ChatWindow({
 
   function submitMessage() {
     const trimmed = input.trim();
+    if (isLoading || isMctsLoading) return;
+
+    if (mode === "best") {
+      if (!trimmed) return;
+      setInput("");
+      setFileError("");
+      onRunMcts({ promptText: trimmed });
+      return;
+    }
+
     if (mode === "image") {
-      if (!trimmed || isLoading) return;
+      if (!trimmed) return;
       setInput("");
       setFileError("");
       onSendMessage(trimmed, [], "image");
       return;
     }
 
-    if ((!trimmed && pendingAttachments.length === 0) || isLoading) return;
+    if (!trimmed && pendingAttachments.length === 0) return;
     const attachmentsToSend = pendingAttachments;
     setInput("");
     setPendingAttachments([]);
@@ -105,14 +144,18 @@ export default function ChatWindow({
     }
   }
 
+  const slotCount = config?.multi_agents?.length || 3;
+  const latestMulti = findLatestMultiTurn(messages);
+
   const needsKey =
     config &&
     config.provider !== "ollama" &&
     !config.has_api_key;
 
+  const busy = isLoading || isMctsLoading;
   const canSend =
-    !isLoading &&
-    (mode === "image"
+    !busy &&
+    (mode === "image" || mode === "best"
       ? Boolean(input.trim())
       : Boolean(input.trim()) || pendingAttachments.length > 0);
 
@@ -120,13 +163,142 @@ export default function ChatWindow({
     <section className="chat-container">
       <div className="messages-scroll">
         <div className="messages-inner">
-          {messages.length === 0 ? (
+          {mode === "best" ? (
+            <div className="best-solution-view">
+              <div className="best-action-bar">
+                <div className="best-action-info">
+                  <strong>Best Solution (Monte Carlo Tree Search)</strong>
+                  <span>
+                    Evaluates {slotCount} model candidates via UCB1 Selection,
+                    Refinement Expansion, Backpropagation, and Pruning.
+                  </span>
+                </div>
+                {latestMulti && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={busy}
+                    onClick={() =>
+                      onRunMcts({
+                        candidates: latestMulti.responses,
+                        promptMessages: latestMulti.promptMessage
+                          ? [
+                              {
+                                role: "user",
+                                content: latestMulti.promptMessage.content || "",
+                                attachments: (
+                                  latestMulti.promptMessage.attachments || []
+                                ).map(({ name, mime_type, data }) => ({
+                                  name,
+                                  mime_type,
+                                  data,
+                                })),
+                              },
+                            ]
+                          : null,
+                      })
+                    }
+                  >
+                    {isMctsLoading
+                      ? "Running MCTS..."
+                      : `Find Best Solution from Latest ${slotCount}-Agent Output`}
+                  </button>
+                )}
+              </div>
+
+              {bestSolutions.length === 0 && !isMctsLoading ? (
+                <div className="empty-state">
+                  <h1>Best Solution</h1>
+                  <p>
+                    {latestMulti
+                      ? `Click "Find Best Solution from Latest ${slotCount}-Agent Output" above to run MCTS on your multi-agent answers, or type a new question below.`
+                      : `First ask a question in "${slotCount} Agents" mode and click the button here, or ask a question directly below to run all ${slotCount} models + MCTS.`}
+                  </p>
+                </div>
+              ) : (
+                bestSolutions.map((item) => (
+                  <div key={item.id} className="message-row message-assistant">
+                    <div className="best-meta-header">
+                      <div className="message-role">
+                        Best Solution — {item.winning_agent_name}
+                      </div>
+                      <div className="best-meta-badges">
+                        <span>
+                          {item.winning_provider} / {item.winning_model}
+                        </span>
+                        <span>Score: {item.winning_score.toFixed(2)}</span>
+                      </div>
+                    </div>
+
+                    <div className="best-prompt-echo">
+                      <strong>Question:</strong> {item.source_prompt}
+                    </div>
+
+                    <div className="message-content">{item.best_solution}</div>
+
+                    {item.critique && (
+                      <div className="best-critique">
+                        <strong>Evaluator Note:</strong> {item.critique}
+                      </div>
+                    )}
+
+                    <details className="mcts-trace-details">
+                      <summary>
+                        MCTS Reasoning Trace ({item.nodes_explored} nodes explored,{" "}
+                        {item.iterations_run} iterations, {item.pruned_count} pruned)
+                      </summary>
+                      <div className="mcts-trace-body">
+                        <div className="mcts-path-line">
+                          Winning Path: {item.winning_path.join(" -> ")}
+                        </div>
+                        <ul className="mcts-nodes-list">
+                          {item.trace.map((node) => (
+                            <li
+                              key={node.node_id}
+                              className={`mcts-node-item ${
+                                node.pruned ? "mcts-node-pruned" : ""
+                              }`}
+                            >
+                              <div className="mcts-node-head">
+                                <strong>
+                                  [{node.node_id}] Depth {node.depth} — {node.agent_name}
+                                </strong>
+                                <span>
+                                  {node.model ? `${node.provider}/${node.model} | ` : ""}
+                                  Visits: {node.visits} | Avg Score:{" "}
+                                  {node.average_score.toFixed(2)}
+                                  {node.pruned ? ` | PRUNED (${node.prune_reason})` : ""}
+                                </span>
+                              </div>
+                              {node.critique && (
+                                <div className="mcts-node-critique">{node.critique}</div>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </details>
+                  </div>
+                ))
+              )}
+
+              {isMctsLoading && (
+                <div className="message-row message-assistant">
+                  <div className="message-role">Best Solution (MCTS)</div>
+                  <div className="message-content loading-text">
+                    Running MCTS Selection, Expansion, Evaluation, Backpropagation, and Pruning...
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : messages.length === 0 ? (
             <div className="empty-state">
               <h1>Deep Reason</h1>
               <p>
-                Stage 1 chatbot foundation. Use <strong>Chat</strong> for a single
-                assistant, <strong>3 Agents</strong> for simultaneous multi-model
-                perspectives, or <strong>Image</strong> to generate images.
+                Use <strong>Chat</strong> for a single assistant,{" "}
+                <strong>{slotCount} Agents</strong> for simultaneous multi-model
+                answers, <strong>Best Solution</strong> for MCTS selection, or{" "}
+                <strong>Image</strong> to generate images.
               </p>
               {needsKey && (
                 <p className="setup-notice">
@@ -156,7 +328,7 @@ export default function ChatWindow({
                     {msg.role === "user"
                       ? "You"
                       : isMultiReply
-                        ? "Deep Reason (3 Agents Simultaneous)"
+                        ? `Deep Reason (${msg.responses.length} Agents Simultaneous)`
                         : "Deep Reason"}
                   </div>
 
@@ -217,12 +389,12 @@ export default function ChatWindow({
             })
           )}
 
-          {isLoading && (
+          {isLoading && mode !== "best" && (
             <div className="message-row message-assistant">
               <div className="message-role">Deep Reason</div>
               <div className="message-content loading-text">
                 {mode === "multi"
-                  ? "Running 3 agents simultaneously..."
+                  ? `Running ${slotCount} agents simultaneously...`
                   : "Thinking..."}
               </div>
             </div>
@@ -246,7 +418,7 @@ export default function ChatWindow({
                 type="button"
                 className={`mode-btn ${mode === "chat" ? "active" : ""}`}
                 onClick={() => setMode("chat")}
-                disabled={isLoading}
+                disabled={busy}
               >
                 Chat
               </button>
@@ -254,15 +426,23 @@ export default function ChatWindow({
                 type="button"
                 className={`mode-btn ${mode === "multi" ? "active" : ""}`}
                 onClick={() => setMode("multi")}
-                disabled={isLoading}
+                disabled={busy}
               >
-                3 Agents
+                {slotCount} Agents
+              </button>
+              <button
+                type="button"
+                className={`mode-btn ${mode === "best" ? "active" : ""}`}
+                onClick={() => setMode("best")}
+                disabled={busy}
+              >
+                Best Solution
               </button>
               <button
                 type="button"
                 className={`mode-btn ${mode === "image" ? "active" : ""}`}
                 onClick={() => setMode("image")}
-                disabled={isLoading}
+                disabled={busy}
               >
                 Image
               </button>
@@ -274,12 +454,17 @@ export default function ChatWindow({
             )}
             {mode === "multi" && (
               <span className="mode-hint">
-                Same prompt sent simultaneously to 3 configurable agents (adjust in Settings)
+                Same prompt sent to {slotCount} agents simultaneously (no auto-MCTS)
+              </span>
+            )}
+            {mode === "best" && (
+              <span className="mode-hint">
+                MCTS finds and refines the single best solution
               </span>
             )}
           </div>
 
-          {mode !== "image" && pendingAttachments.length > 0 && (
+          {mode !== "image" && mode !== "best" && pendingAttachments.length > 0 && (
             <div className="pending-attachments">
               {pendingAttachments.map((att, index) => (
                 <div key={index} className="attachment-chip">
@@ -313,12 +498,12 @@ export default function ChatWindow({
               onChange={handleFileChange}
               style={{ display: "none" }}
             />
-            {mode !== "image" && (
+            {mode !== "image" && mode !== "best" && (
               <button
                 type="button"
                 className="btn btn-secondary attach-btn"
                 onClick={() => fileInputRef.current?.click()}
-                disabled={isLoading}
+                disabled={busy}
                 title="Attach image or file"
               >
                 Attach
@@ -334,17 +519,19 @@ export default function ChatWindow({
                 mode === "image"
                   ? "Describe the image you want to generate... (Enter to send)"
                   : mode === "multi"
-                    ? "Ask 3 agents simultaneously... (Enter to send)"
-                    : "Message Deep Reason... (Enter to send, Shift+Enter for new line)"
+                    ? `Ask ${slotCount} agents simultaneously... (Enter to send)`
+                    : mode === "best"
+                      ? `Ask a new question for MCTS Best Solution... (Enter to run)`
+                      : "Message Deep Reason... (Enter to send, Shift+Enter for new line)"
               }
-              disabled={isLoading}
+              disabled={busy}
             />
             <button
               type="submit"
               className="btn btn-primary send-btn"
               disabled={!canSend}
             >
-              Send
+              {mode === "best" ? "Run MCTS" : "Send"}
             </button>
           </div>
         </div>

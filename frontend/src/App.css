@@ -254,9 +254,135 @@ body,
 
 .multi-replies-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 12px;
   margin-top: 8px;
+}
+
+.best-solution-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.best-action-bar {
+  max-width: 760px;
+  width: 100%;
+  margin: 0 auto 4px auto;
+  padding: 14px 16px;
+  border: 1px solid #e5e5e5;
+  border-radius: 8px;
+  background-color: #f7f7f8;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.best-action-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: #525252;
+}
+
+.best-action-info strong {
+  color: #171717;
+  font-size: 14px;
+}
+
+.best-meta-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.best-meta-badges {
+  display: flex;
+  gap: 10px;
+  font-size: 12px;
+  color: #525252;
+}
+
+.best-prompt-echo {
+  font-size: 13px;
+  color: #404040;
+  padding: 8px 10px;
+  background-color: #f7f7f8;
+  border: 1px solid #e5e5e5;
+  border-radius: 6px;
+  margin-bottom: 10px;
+}
+
+.best-critique {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #e5e5e5;
+  font-size: 13px;
+  color: #404040;
+}
+
+.mcts-trace-details {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #e5e5e5;
+  font-size: 13px;
+}
+
+.mcts-trace-details summary {
+  cursor: pointer;
+  color: #262626;
+  font-weight: 500;
+}
+
+.mcts-trace-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mcts-path-line {
+  font-size: 12px;
+  color: #525252;
+}
+
+.mcts-nodes-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mcts-node-item {
+  border: 1px solid #e5e5e5;
+  border-radius: 6px;
+  padding: 8px 10px;
+  background-color: #fafafa;
+  font-size: 12px;
+}
+
+.mcts-node-pruned {
+  background-color: #fef2f2;
+  border-color: #fecaca;
+}
+
+.mcts-node-head {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: #171717;
+}
+
+.mcts-node-critique {
+  margin-top: 4px;
+  color: #525252;
 }
 
 .multi-reply-col {

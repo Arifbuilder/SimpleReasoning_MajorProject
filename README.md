@@ -1,8 +1,8 @@
-# Deep Reason — Basic Chatbot Foundation
+# Deep Reason — Multi-AI & MCTS Reasoning System
 
-Foundation stage for **Deep Reason: An Autonomous Multi-AI System for System-2 Decision-Making via Monte Carlo Tree Search**.
+**Deep Reason: An Autonomous Multi-AI System for System-2 Decision-Making via Monte Carlo Tree Search**
 
-This stage provides a clean ChatGPT-inspired web application connected to real LLM APIs through a modular Python (FastAPI) backend and React + Vite frontend.
+This application combines a clean ChatGPT-inspired React + Vite frontend with a modular Python (FastAPI) backend supporting multiple LLM providers, simultaneous N-agent responses, and a Monte Carlo Tree Search (MCTS) reasoning engine.
 
 ## Features Implemented
 
@@ -10,9 +10,9 @@ This stage provides a clean ChatGPT-inspired web application connected to real L
 - **Modular LLM Providers**: Supports **Google Gemini**, **OpenAI**, **Grok (xAI)**, **NVIDIA NIM**, **Groq**, **OpenRouter**, **Custom (OpenAI-Compatible)**, and local **Ollama**.
 - **Live Model Discovery**: **Fetch Models** button in Settings queries the selected provider with your API key and disables non-chat models (TTS, Whisper, embeddings, safety guards) in the dropdown.
 - **Image & File Attachments**: Upload images, PDFs (`pypdf` text extraction / Gemini native PDF), and text/code files in chat.
-- **Image Generation Mode**: Toggle between **Chat**, **3 Agents**, and **Image** in the composer (Gemini & OpenAI image models).
-- **3-Agent Simultaneous Mode**: Run 3 independently configurable agents (custom name, provider, model, system prompt, and optional API key override) concurrently via `asyncio.gather` and view all 3 answers side by side.
-- **Extensible Agent Registry**: Ready for future `GeneratorAgent`, `EvaluatorAgent`, and the MCTS reasoning engine.
+- **Image Generation Mode**: Dedicated **Image** tab in the composer (Gemini & OpenAI image models).
+- **N-Agent Simultaneous Mode**: Run 3 (or more via **+ Add Agent Slot**) independently configurable agents concurrently via `asyncio.gather` and view answers side by side.
+- **Monte Carlo Tree Search (Best Solution Tab)**: Dedicated **Best Solution** tab running UCB1 Selection, Generator Refinement Expansion, Evaluator Scoring/Critique, Backpropagation, Intelligent Pruning, Backtracking, and Final Decision Generation (`POST /api/mcts`), with a collapsible MCTS reasoning trace.
 
 ## Architecture
 
@@ -20,8 +20,8 @@ This stage provides a clean ChatGPT-inspired web application connected to real L
 [React + Vite UI]  --->  /api/* (Vite Proxy)  --->  [FastAPI Backend]
                                                           |
                                                           v
-                                                    [Agent Layer]
-                                               (ChatbotAgent / 3-Agent Slots)
+                                            [MCTS Engine + Agent Layer]
+                                     (Chatbot / Generator / Evaluator Agents)
                                                           |
                                                           v
                                                   [LLM Factory Layer]

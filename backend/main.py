@@ -4,7 +4,7 @@ import asyncio
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-from agents import get_agent, list_agents
+from agents import EvaluatorAgent, GeneratorAgent, get_agent, list_agents
 from config import (
     SUPPORTED_PROVIDERS,
     AgentSlotConfig,
@@ -16,12 +16,16 @@ from config import (
 )
 from llm import LLMProviderError, get_llm_provider
 from llm.base import classify_model
+from mcts import MCTSConfig, MCTSEngine, MCTSNode
 from schemas import (
     AgentSlotConfigResponse,
     ChatRequest,
     ChatResponse,
     ConfigResponse,
     ConfigUpdateRequest,
+    MCTSNodeTrace,
+    MCTSRequest,
+    MCTSResponse,
     ModelOption,
     ModelsRequest,
     ModelsResponse,
@@ -87,6 +91,12 @@ def _build_config_response() -> ConfigResponse:
         image_model=cfg.image_model,
         base_url=cfg.base_url,
         agent=cfg.agent,
+        evaluator_provider=cfg.evaluator_provider,
+        evaluator_model=cfg.evaluator_model,
+        mcts_iterations=cfg.mcts_iterations,
+        mcts_exploration=cfg.mcts_exploration,
+        mcts_max_depth=cfg.mcts_max_depth,
+        mcts_prune_threshold=cfg.mcts_prune_threshold,
         has_api_key=bool(cfg.api_key),
         masked_api_key=mask_api_key(cfg.api_key),
         providers=providers,
@@ -178,6 +188,12 @@ async def save_config(request: ConfigUpdateRequest) -> ConfigResponse:
             api_key=request.api_key,
             base_url=request.base_url,
             agent=request.agent,
+            evaluator_provider=request.evaluator_provider,
+            evaluator_model=request.evaluator_model,
+            mcts_iterations=request.mcts_iterations,
+            mcts_exploration=request.mcts_exploration,
+            mcts_max_depth=request.mcts_max_depth,
+            mcts_prune_threshold=request.mcts_prune_threshold,
             multi_agents=slot_dicts,
         )
     except ValueError as exc:
@@ -288,4 +304,148 @@ async def chat(request: ChatRequest) -> ChatResponse:
         provider=cfg.provider,
         model=cfg.model,
         agent=agent.agent_id,
+    )
+
+
+@app.post("/api/mcts", response_model=MCTSResponse)
+async def run_mcts_best_solution(request: MCTSRequest) -> MCTSResponse:
+    """Run Monte Carlo Tree Search across N agent outputs to find the best solution."""
+    cfg = get_config()
+    messages = [msg.model_dump() for msg in request.messages]
+    source_prompt = ""
+    for msg in reversed(request.messages):
+        if msg.role == "user" and msg.content.strip():
+            source_prompt = msg.content.strip()
+            break
+    if not source_prompt:
+        source_prompt = request.messages[-1].content.strip() or "Evaluate attached input"
+
+    # 1. Obtain initial N candidate outputs (reuse existing 3-agent outputs if passed)
+    if request.candidates:
+        candidate_dicts = [c.model_dump() for c in request.candidates]
+    else:
+        slot_results = await asyncio.gather(
+            *[_run_agent_slot(slot, messages) for slot in cfg.multi_agents]
+        )
+        candidate_dicts = [r.model_dump() for r in slot_results]
+
+    valid_candidates = [c for c in candidate_dicts if (c.get("reply") or "").strip()]
+    if not valid_candidates:
+        errors = "; ".join(
+            f"{c['agent_name']}: {c['error']}" for c in candidate_dicts if c.get("error")
+        )
+        raise HTTPException(
+            status_code=400,
+            detail=errors or "No valid candidate outputs available for MCTS.",
+        )
+
+    # 2. Configure Evaluator LLM (defaults to primary provider/model if unset)
+    eval_provider_id = cfg.evaluator_provider or cfg.provider
+    eval_meta = SUPPORTED_PROVIDERS.get(eval_provider_id, SUPPORTED_PROVIDERS[cfg.provider])
+    eval_model = cfg.evaluator_model or cfg.model
+    eval_key = resolve_api_key_for_provider(eval_provider_id)
+    eval_cfg = AppConfig(
+        provider=eval_provider_id,
+        model=eval_model,
+        image_model="",
+        api_key=eval_key,
+        base_url=eval_meta["default_base_url"] if eval_provider_id != cfg.provider else cfg.base_url,
+        agent="evaluator",
+    )
+
+    try:
+        eval_llm = get_llm_provider(eval_cfg)
+    except LLMProviderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    evaluator = EvaluatorAgent()
+    generator = GeneratorAgent()
+    slots_by_id = {slot.id: slot for slot in cfg.multi_agents}
+
+    async def evaluate_node(node: MCTSNode) -> tuple[float, str]:
+        try:
+            return await evaluator.evaluate(
+                prompt=source_prompt,
+                candidate_content=node.content,
+                llm_provider=eval_llm,
+                model=eval_model,
+            )
+        except LLMProviderError as exc:
+            return 0.5, f"Evaluator fallback ({exc})"
+
+    async def refine_node(node: MCTSNode) -> dict:
+        slot = slots_by_id.get(node.agent_id)
+        target_provider_id = slot.provider if slot else cfg.provider
+        target_model = slot.model if slot else cfg.model
+        target_base_url = slot.base_url if slot else cfg.base_url
+        target_key = resolve_api_key_for_provider(
+            target_provider_id, slot.api_key if slot else ""
+        )
+        target_prompt = slot.system_prompt if slot else ""
+        target_name = slot.name if slot else (node.agent_name or "Generator")
+
+        try:
+            gen_llm = get_llm_provider(
+                AppConfig(
+                    provider=target_provider_id,
+                    model=target_model,
+                    image_model="",
+                    api_key=target_key,
+                    base_url=target_base_url,
+                    agent="generator",
+                )
+            )
+            refined_text = await generator.refine(
+                prompt=source_prompt,
+                candidate_content=node.content,
+                critique=node.critique or "Improve clarity, accuracy, and completeness.",
+                llm_provider=gen_llm,
+                model=target_model,
+                slot_system_prompt=target_prompt,
+            )
+            return {
+                "agent_id": node.agent_id,
+                "agent_name": target_name,
+                "provider": target_provider_id,
+                "model": target_model,
+                "reply": refined_text,
+            }
+        except LLMProviderError:
+            return {
+                "agent_id": node.agent_id,
+                "agent_name": target_name,
+                "provider": target_provider_id,
+                "model": target_model,
+                "reply": node.content,
+            }
+
+    engine = MCTSEngine(
+        MCTSConfig(
+            iterations=cfg.mcts_iterations,
+            exploration_constant=cfg.mcts_exploration,
+            max_depth=cfg.mcts_max_depth,
+            prune_threshold=cfg.mcts_prune_threshold,
+        )
+    )
+    result = await engine.search(
+        prompt=source_prompt,
+        initial_candidates=valid_candidates,
+        refine_fn=refine_node,
+        evaluate_fn=evaluate_node,
+    )
+
+    best = result.best_node
+    return MCTSResponse(
+        best_solution=best.content,
+        winning_agent_name=best.agent_name,
+        winning_provider=best.provider,
+        winning_model=best.model,
+        winning_score=round(best.average_value, 3),
+        critique=best.critique,
+        iterations_run=result.iterations_run,
+        nodes_explored=len(result.all_nodes),
+        pruned_count=result.pruned_count,
+        winning_path=result.winning_path,
+        trace=[MCTSNodeTrace(**node.to_summary_dict()) for node in result.all_nodes],
+        source_prompt=source_prompt,
     )

@@ -21,6 +21,19 @@ export default function SettingsPanel({ config, onSave, onClose }) {
   const [slotModels, setSlotModels] = useState({});
   const [slotFetching, setSlotFetching] = useState({});
 
+  const [evaluatorProvider, setEvaluatorProvider] = useState(
+    config?.evaluator_provider || ""
+  );
+  const [evaluatorModel, setEvaluatorModel] = useState(config?.evaluator_model || "");
+  const [mctsIterations, setMctsIterations] = useState(config?.mcts_iterations ?? 4);
+  const [mctsMaxDepth, setMctsMaxDepth] = useState(config?.mcts_max_depth ?? 2);
+  const [mctsExploration, setMctsExploration] = useState(
+    config?.mcts_exploration ?? 1.41
+  );
+  const [mctsPruneThreshold, setMctsPruneThreshold] = useState(
+    config?.mcts_prune_threshold ?? 0.4
+  );
+
   const [isSaving, setIsSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
@@ -38,6 +51,12 @@ export default function SettingsPanel({ config, onSave, onClose }) {
         api_key: "",
       }))
     );
+    setEvaluatorProvider(config.evaluator_provider || "");
+    setEvaluatorModel(config.evaluator_model || "");
+    setMctsIterations(config.mcts_iterations ?? 4);
+    setMctsMaxDepth(config.mcts_max_depth ?? 2);
+    setMctsExploration(config.mcts_exploration ?? 1.41);
+    setMctsPruneThreshold(config.mcts_prune_threshold ?? 0.4);
   }, [config]);
 
   const providers = config?.providers || [];
@@ -98,6 +117,30 @@ export default function SettingsPanel({ config, onSave, onClose }) {
     setMultiAgents((prev) =>
       prev.map((slot, idx) => (idx === index ? { ...slot, ...patch } : slot))
     );
+  }
+
+  function handleAddSlot() {
+    const nextNum = multiAgents.length + 1;
+    const meta = providers.find((p) => p.id === provider);
+    setMultiAgents((prev) => [
+      ...prev,
+      {
+        id: `agent_${Date.now()}`,
+        name: `Agent ${nextNum}`,
+        provider,
+        model: model || meta?.default_model || "",
+        base_url: baseUrl || meta?.default_base_url || "",
+        api_key: "",
+        system_prompt: `You are Agent ${nextNum}. Provide a well-reasoned, distinct perspective on the user's question.`,
+        has_api_key: false,
+        masked_api_key: "",
+      },
+    ]);
+  }
+
+  function handleRemoveSlot(index) {
+    if (multiAgents.length <= 1) return;
+    setMultiAgents((prev) => prev.filter((_, idx) => idx !== index));
   }
 
   function handleSlotProviderChange(index, nextProvider) {
@@ -162,6 +205,12 @@ export default function SettingsPanel({ config, onSave, onClose }) {
         api_key: apiKey.trim() || null,
         base_url: baseUrl.trim() || null,
         agent,
+        evaluator_provider: evaluatorProvider,
+        evaluator_model: evaluatorModel.trim(),
+        mcts_iterations: Number(mctsIterations) || 4,
+        mcts_max_depth: Number(mctsMaxDepth) || 2,
+        mcts_exploration: Number(mctsExploration) || 1.41,
+        mcts_prune_threshold: Number(mctsPruneThreshold),
         multi_agents: multiAgents.map((slot) => ({
           id: slot.id,
           name: slot.name.trim() || slot.id,
@@ -372,9 +421,20 @@ export default function SettingsPanel({ config, onSave, onClose }) {
           <hr className="settings-divider" />
 
           <div className="multi-settings-header">
-            <h3 className="settings-section-title">3-Agent Simultaneous Configuration</h3>
+            <div className="label-with-action">
+              <h3 className="settings-section-title">
+                Multi-Agent Slots ({multiAgents.length} Models)
+              </h3>
+              <button
+                type="button"
+                className="btn btn-secondary btn-small"
+                onClick={handleAddSlot}
+              >
+                + Add Agent Slot
+              </button>
+            </div>
             <span className="field-hint">
-              Adjust each agent independently. You can use 3 different models on 1 API key (e.g., 3 Gemini or 3 Groq models) or mix providers.
+              Adjust each agent independently (3 by default; add more anytime). Used by both the Multi-Agent tab and MCTS Best Solution.
             </span>
           </div>
 
@@ -388,7 +448,18 @@ export default function SettingsPanel({ config, onSave, onClose }) {
 
               return (
                 <div key={slot.id} className="agent-slot-box">
-                  <div className="agent-slot-title">Agent Slot {index + 1}</div>
+                  <div className="label-with-action">
+                    <div className="agent-slot-title">Agent Slot {index + 1}</div>
+                    {multiAgents.length > 1 && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-small"
+                        onClick={() => handleRemoveSlot(index)}
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
 
                   <div className="slot-grid">
                     <div className="form-group">
@@ -518,6 +589,94 @@ export default function SettingsPanel({ config, onSave, onClose }) {
                 </div>
               );
             })}
+          </div>
+
+          <hr className="settings-divider" />
+
+          <div className="multi-settings-header">
+            <h3 className="settings-section-title">MCTS &amp; Evaluator Settings</h3>
+            <span className="field-hint">
+              Controls how the Best Solution tab scores, expands, and prunes candidate answers.
+            </span>
+          </div>
+
+          <div className="slot-grid">
+            <div className="form-group">
+              <label htmlFor="eval-provider">Evaluator Provider</label>
+              <select
+                id="eval-provider"
+                value={evaluatorProvider}
+                onChange={(e) => setEvaluatorProvider(e.target.value)}
+              >
+                <option value="">Use Primary Provider ({provider})</option>
+                {providers.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="eval-model">Evaluator Model (Optional)</label>
+              <input
+                id="eval-model"
+                type="text"
+                value={evaluatorModel}
+                onChange={(e) => setEvaluatorModel(e.target.value)}
+                placeholder={`Default: ${model}`}
+              />
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="mcts-iterations">MCTS Iterations (1-20)</label>
+              <input
+                id="mcts-iterations"
+                type="number"
+                min={1}
+                max={20}
+                value={mctsIterations}
+                onChange={(e) => setMctsIterations(e.target.value)}
+              />
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="mcts-depth">Max Tree Depth (1-4)</label>
+              <input
+                id="mcts-depth"
+                type="number"
+                min={1}
+                max={4}
+                value={mctsMaxDepth}
+                onChange={(e) => setMctsMaxDepth(e.target.value)}
+              />
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="mcts-c">UCB1 Exploration (C)</label>
+              <input
+                id="mcts-c"
+                type="number"
+                step="0.1"
+                min="0.1"
+                max="5"
+                value={mctsExploration}
+                onChange={(e) => setMctsExploration(e.target.value)}
+              />
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="mcts-prune">Prune Threshold (0-0.95)</label>
+              <input
+                id="mcts-prune"
+                type="number"
+                step="0.05"
+                min="0"
+                max="0.95"
+                value={mctsPruneThreshold}
+                onChange={(e) => setMctsPruneThreshold(e.target.value)}
+              />
+            </div>
           </div>
 
           <div className="form-actions">

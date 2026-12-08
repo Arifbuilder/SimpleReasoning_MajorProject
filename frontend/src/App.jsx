@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { fetchConfig, saveConfig, sendChatMessage } from "./api/client";
+import { fetchConfig, runMctsSearch, saveConfig, sendChatMessage } from "./api/client";
 import ChatWindow from "./components/ChatWindow";
 import SettingsPanel from "./components/SettingsPanel";
 import Sidebar from "./components/Sidebar";
@@ -9,6 +9,7 @@ function createConversation() {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     title: "New Chat",
     messages: [],
+    bestSolutions: [],
   };
 }
 
@@ -18,6 +19,7 @@ export default function App() {
   const [config, setConfig] = useState(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [isMctsLoading, setIsMctsLoading] = useState(false);
   const [error, setError] = useState("");
   const [isSidebarOpenMobile, setIsSidebarOpenMobile] = useState(false);
 
@@ -51,6 +53,18 @@ export default function App() {
     setConfig(updated);
   }
 
+  function serializeMessages(msgs) {
+    return msgs.map((msg) => ({
+      role: msg.role,
+      content: msg.content || "",
+      attachments: (msg.attachments || []).map(({ name, mime_type, data }) => ({
+        name,
+        mime_type,
+        data,
+      })),
+    }));
+  }
+
   async function handleSendMessage(text, attachments = [], mode = "chat") {
     const targetId = activeConversation.id;
     const userMessage = {
@@ -61,7 +75,6 @@ export default function App() {
     };
     const updatedMessages = [...activeConversation.messages, userMessage];
 
-    // Optimistically add the user's message and update chat title on first message
     setConversations((prev) =>
       prev.map((chat) => {
         if (chat.id !== targetId) return chat;
@@ -82,17 +95,7 @@ export default function App() {
     setError("");
 
     try {
-      // Strip UI-only previewUrl before sending JSON to the backend
-      const payloadMessages = updatedMessages.map((msg) => ({
-        role: msg.role,
-        content: msg.content || "",
-        attachments: (msg.attachments || []).map(({ name, mime_type, data }) => ({
-          name,
-          mime_type,
-          data,
-        })),
-      }));
-
+      const payloadMessages = serializeMessages(updatedMessages);
       const response = await sendChatMessage(payloadMessages, config?.agent, mode);
       const multiResponses = response.responses || [];
       const fallbackText =
@@ -126,6 +129,53 @@ export default function App() {
     }
   }
 
+  async function handleRunMcts({ promptText = "", candidates = [], promptMessages = null } = {}) {
+    const targetId = activeConversation.id;
+    setIsMctsLoading(true);
+    setError("");
+
+    try {
+      let messagesForMcts = promptMessages;
+      if (!messagesForMcts) {
+        if (promptText.trim()) {
+          messagesForMcts = [{ role: "user", content: promptText.trim(), attachments: [] }];
+          // Update title if conversation has no messages yet
+          setConversations((prev) =>
+            prev.map((chat) => {
+              if (chat.id !== targetId || chat.title !== "New Chat") return chat;
+              return {
+                ...chat,
+                title:
+                  promptText.trim().slice(0, 32) +
+                  (promptText.trim().length > 32 ? "..." : ""),
+              };
+            })
+          );
+        } else {
+          messagesForMcts = serializeMessages(activeConversation.messages);
+        }
+      }
+
+      const result = await runMctsSearch(messagesForMcts, candidates);
+      const entry = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        ...result,
+      };
+
+      setConversations((prev) =>
+        prev.map((chat) =>
+          chat.id === targetId
+            ? { ...chat, bestSolutions: [...(chat.bestSolutions || []), entry] }
+            : chat
+        )
+      );
+    } catch (err) {
+      setError(err.message || "MCTS evaluation failed.");
+    } finally {
+      setIsMctsLoading(false);
+    }
+  }
+
   return (
     <div className="app-layout">
       <Sidebar
@@ -152,8 +202,8 @@ export default function App() {
             {config ? (
               <span>
                 Provider: <strong>{config.provider}</strong> | Model:{" "}
-                <strong>{config.model}</strong> | Agent:{" "}
-                <strong>{config.agent}</strong>
+                <strong>{config.model}</strong> | Agent Slots:{" "}
+                <strong>{config.multi_agents?.length || 0}</strong>
               </span>
             ) : (
               <span>Connecting to backend...</span>
@@ -170,9 +220,12 @@ export default function App() {
         ) : (
           <ChatWindow
             messages={activeConversation.messages}
+            bestSolutions={activeConversation.bestSolutions || []}
             isLoading={isLoading}
+            isMctsLoading={isMctsLoading}
             error={error}
             onSendMessage={handleSendMessage}
+            onRunMcts={handleRunMcts}
             config={config}
             onOpenSettings={() => setIsSettingsOpen(true)}
           />

@@ -33,6 +33,12 @@ class AppConfig:
     api_key: str
     base_url: str
     agent: str
+    evaluator_provider: str = ""
+    evaluator_model: str = ""
+    mcts_iterations: int = 4
+    mcts_exploration: float = 1.41
+    mcts_max_depth: int = 2
+    mcts_prune_threshold: float = 0.40
     provider_keys: dict[str, str] = field(default_factory=dict)
     multi_agents: list[AgentSlotConfig] = field(default_factory=list)
 
@@ -202,6 +208,12 @@ def update_config(
     api_key: str | None = None,
     base_url: str | None = None,
     agent: str | None = None,
+    evaluator_provider: str | None = None,
+    evaluator_model: str | None = None,
+    mcts_iterations: int | None = None,
+    mcts_exploration: float | None = None,
+    mcts_max_depth: int | None = None,
+    mcts_prune_threshold: float | None = None,
     multi_agents: list[dict] | None = None,
 ) -> AppConfig:
     """Update active runtime configuration from validated user settings."""
@@ -235,10 +247,31 @@ def update_config(
     if agent is not None and agent.strip():
         _runtime_config.agent = agent.strip().lower()
 
+    if evaluator_provider is not None:
+        ev_prov = evaluator_provider.strip().lower()
+        if ev_prov and ev_prov not in SUPPORTED_PROVIDERS:
+            raise ValueError(f"Unsupported evaluator provider: {evaluator_provider}")
+        _runtime_config.evaluator_provider = ev_prov
+
+    if evaluator_model is not None:
+        _runtime_config.evaluator_model = evaluator_model.strip()
+
+    if mcts_iterations is not None:
+        _runtime_config.mcts_iterations = max(1, min(20, int(mcts_iterations)))
+
+    if mcts_exploration is not None:
+        _runtime_config.mcts_exploration = max(0.1, min(5.0, float(mcts_exploration)))
+
+    if mcts_max_depth is not None:
+        _runtime_config.mcts_max_depth = max(1, min(4, int(mcts_max_depth)))
+
+    if mcts_prune_threshold is not None:
+        _runtime_config.mcts_prune_threshold = max(0.0, min(0.95, float(mcts_prune_threshold)))
+
     if multi_agents is not None:
         existing_by_id = {slot.id: slot for slot in _runtime_config.multi_agents}
         updated_slots: list[AgentSlotConfig] = []
-        for idx, raw_slot in enumerate(multi_agents[:3], start=1):
+        for idx, raw_slot in enumerate(multi_agents, start=1):
             slot_id = (raw_slot.get("id") or f"agent_{idx}").strip()
             slot_provider = (raw_slot.get("provider") or _runtime_config.provider).strip().lower()
             if slot_provider not in SUPPORTED_PROVIDERS:

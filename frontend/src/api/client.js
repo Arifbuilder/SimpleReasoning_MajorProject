@@ -46,3 +46,10 @@ export function sendChatMessage(messages, agent, mode = "chat") {
     body: JSON.stringify({ messages, agent, mode }),
   });
 }
+
+export function runMctsSearch(messages, candidates = []) {
+  return requestJson("/api/mcts", {
+    method: "POST",
+    body: JSON.stringify({ messages, candidates }),
+  });
+}

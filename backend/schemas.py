@@ -68,6 +68,12 @@ class ConfigUpdateRequest(BaseModel):
     api_key: str | None = None
     base_url: str | None = None
     agent: str = "chatbot"
+    evaluator_provider: str | None = None
+    evaluator_model: str | None = None
+    mcts_iterations: int | None = None
+    mcts_exploration: float | None = None
+    mcts_max_depth: int | None = None
+    mcts_prune_threshold: float | None = None
     multi_agents: list[AgentSlotConfigRequest] | None = None
 
 
@@ -94,6 +100,12 @@ class ConfigResponse(BaseModel):
     image_model: str
     base_url: str
     agent: str
+    evaluator_provider: str
+    evaluator_model: str
+    mcts_iterations: int
+    mcts_exploration: float
+    mcts_max_depth: int
+    mcts_prune_threshold: float
     has_api_key: bool
     masked_api_key: str
     providers: list[ProviderOption]
@@ -119,3 +131,40 @@ class ModelOption(BaseModel):
 class ModelsResponse(BaseModel):
     provider: str
     models: list[ModelOption]
+
+
+class MCTSNodeTrace(BaseModel):
+    node_id: str
+    parent_id: str | None
+    agent_id: str
+    agent_name: str
+    provider: str
+    model: str
+    depth: int
+    visits: int
+    average_score: float
+    raw_score: float
+    critique: str
+    pruned: bool
+    prune_reason: str
+    preview: str
+
+
+class MCTSRequest(BaseModel):
+    messages: list[ChatMessage] = Field(..., min_length=1)
+    candidates: list[MultiAgentReply] = Field(default_factory=list)
+
+
+class MCTSResponse(BaseModel):
+    best_solution: str
+    winning_agent_name: str
+    winning_provider: str
+    winning_model: str
+    winning_score: float
+    critique: str
+    iterations_run: int
+    nodes_explored: int
+    pruned_count: int
+    winning_path: list[str]
+    trace: list[MCTSNodeTrace]
+    source_prompt: str
