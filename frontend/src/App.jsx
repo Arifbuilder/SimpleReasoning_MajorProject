@@ -4,12 +4,20 @@ import ChatWindow from "./components/ChatWindow";
 import SettingsPanel from "./components/SettingsPanel";
 import Sidebar from "./components/Sidebar";
 
+const MODE_FIELD = {
+  chat: "chatMessages",
+  multi: "multiMessages",
+  image: "imageMessages",
+};
+
 function createConversation() {
   return {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     title: "New Chat",
-    messages: [],
+    chatMessages: [],
+    multiMessages: [],
     bestSolutions: [],
+    imageMessages: [],
   };
 }
 
@@ -18,18 +26,34 @@ export default function App() {
   const [activeId, setActiveId] = useState(conversations[0].id);
   const [config, setConfig] = useState(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [isLoading, setIsLoading] = useState(false);
+  const [loadingMode, setLoadingMode] = useState(null);
   const [isMctsLoading, setIsMctsLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [errorsByScope, setErrorsByScope] = useState({});
+  const [globalError, setGlobalError] = useState("");
   const [isSidebarOpenMobile, setIsSidebarOpenMobile] = useState(false);
 
   useEffect(() => {
     fetchConfig()
       .then((data) => setConfig(data))
       .catch((err) => {
-        setError(`Could not connect to backend: ${err.message}`);
+        setGlobalError(`Could not connect to backend: ${err.message}`);
       });
   }, []);
+
+  function setTabError(chatId, mode, message) {
+    const key = `${chatId}:${mode}`;
+    setErrorsByScope((prev) => ({ ...prev, [key]: message }));
+  }
+
+  function clearTabError(chatId, mode) {
+    const key = `${chatId}:${mode}`;
+    setErrorsByScope((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }
 
   const activeConversation =
     conversations.find((c) => c.id === activeId) || conversations[0];
@@ -39,13 +63,11 @@ export default function App() {
     setConversations((prev) => [fresh, ...prev]);
     setActiveId(fresh.id);
     setIsSettingsOpen(false);
-    setError("");
   }
 
   function handleSelectChat(chatId) {
     setActiveId(chatId);
     setIsSettingsOpen(false);
-    setError("");
   }
 
   async function handleSaveConfig(payload) {
@@ -67,32 +89,35 @@ export default function App() {
 
   async function handleSendMessage(text, attachments = [], mode = "chat") {
     const targetId = activeConversation.id;
+    const field = MODE_FIELD[mode] || "chatMessages";
+    const existingList = activeConversation[field] || [];
+
     const userMessage = {
       role: "user",
       content: text,
       attachments: mode === "image" ? [] : attachments,
       responses: [],
     };
-    const updatedMessages = [...activeConversation.messages, userMessage];
+    const updatedMessages = [...existingList, userMessage];
 
     setConversations((prev) =>
       prev.map((chat) => {
         if (chat.id !== targetId) return chat;
-        const isFirst = chat.messages.length === 0;
         const label = text || attachments[0]?.name || "New Chat";
-        const nextTitle = isFirst
-          ? label.slice(0, 32) + (label.length > 32 ? "..." : "")
-          : chat.title;
+        const nextTitle =
+          chat.title === "New Chat"
+            ? label.slice(0, 32) + (label.length > 32 ? "..." : "")
+            : chat.title;
         return {
           ...chat,
           title: nextTitle,
-          messages: updatedMessages,
+          [field]: updatedMessages,
         };
       })
     );
 
-    setIsLoading(true);
-    setError("");
+    setLoadingMode(mode);
+    clearTabError(targetId, mode);
 
     try {
       const payloadMessages = serializeMessages(updatedMessages);
@@ -118,28 +143,27 @@ export default function App() {
       setConversations((prev) =>
         prev.map((chat) =>
           chat.id === targetId
-            ? { ...chat, messages: [...updatedMessages, assistantMessage] }
+            ? { ...chat, [field]: [...updatedMessages, assistantMessage] }
             : chat
         )
       );
     } catch (err) {
-      setError(err.message || "Failed to get response from AI.");
+      setTabError(targetId, mode, err.message || "Failed to get response from AI.");
     } finally {
-      setIsLoading(false);
+      setLoadingMode(null);
     }
   }
 
   async function handleRunMcts({ promptText = "", candidates = [], promptMessages = null } = {}) {
     const targetId = activeConversation.id;
     setIsMctsLoading(true);
-    setError("");
+    clearTabError(targetId, "best");
 
     try {
       let messagesForMcts = promptMessages;
       if (!messagesForMcts) {
         if (promptText.trim()) {
           messagesForMcts = [{ role: "user", content: promptText.trim(), attachments: [] }];
-          // Update title if conversation has no messages yet
           setConversations((prev) =>
             prev.map((chat) => {
               if (chat.id !== targetId || chat.title !== "New Chat") return chat;
@@ -152,7 +176,7 @@ export default function App() {
             })
           );
         } else {
-          messagesForMcts = serializeMessages(activeConversation.messages);
+          messagesForMcts = serializeMessages(activeConversation.multiMessages || []);
         }
       }
 
@@ -170,7 +194,7 @@ export default function App() {
         )
       );
     } catch (err) {
-      setError(err.message || "MCTS evaluation failed.");
+      setTabError(targetId, "best", err.message || "MCTS evaluation failed.");
     } finally {
       setIsMctsLoading(false);
     }
@@ -219,11 +243,23 @@ export default function App() {
           />
         ) : (
           <ChatWindow
-            messages={activeConversation.messages}
+            chatMessages={activeConversation.chatMessages || []}
+            multiMessages={activeConversation.multiMessages || []}
+            imageMessages={activeConversation.imageMessages || []}
             bestSolutions={activeConversation.bestSolutions || []}
-            isLoading={isLoading}
+            loadingMode={loadingMode}
             isMctsLoading={isMctsLoading}
-            error={error}
+            tabErrors={{
+              chat: errorsByScope[`${activeConversation.id}:chat`] || "",
+              multi: errorsByScope[`${activeConversation.id}:multi`] || "",
+              best: errorsByScope[`${activeConversation.id}:best`] || "",
+              image: errorsByScope[`${activeConversation.id}:image`] || "",
+            }}
+            globalError={globalError}
+            onDismissError={(tabMode) => {
+              setGlobalError("");
+              clearTabError(activeConversation.id, tabMode);
+            }}
             onSendMessage={handleSendMessage}
             onRunMcts={handleRunMcts}
             config={config}

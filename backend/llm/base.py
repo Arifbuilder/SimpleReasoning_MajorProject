@@ -67,7 +67,7 @@ def classify_model(model_id: str) -> dict:
             "image_supported": False,
             "reason": "Speech-to-Text model",
         }
-    if any(token in lower for token in ("embedding", "embed-", "-embed")):
+    if any(token in lower for token in ("embedding", "embed-", "-embed", "nvclip")):
         return {
             "id": model_id,
             "label": f"{model_id} (Embedding — not for chat)",
@@ -75,7 +75,7 @@ def classify_model(model_id: str) -> dict:
             "image_supported": False,
             "reason": "Embedding model",
         }
-    if any(token in lower for token in ("guard", "moderation", "safeguard")):
+    if any(token in lower for token in ("guard", "moderation", "safeguard", "detector", "gliner", "pii")):
         return {
             "id": model_id,
             "label": f"{model_id} (Safety/Moderation — not for chat)",
@@ -91,7 +91,10 @@ def classify_model(model_id: str) -> dict:
             "image_supported": False,
             "reason": "Video model",
         }
-    if any(token in lower for token in ("dall-e", "gpt-image", "imagen", "-image", "image-")):
+    if any(
+        token in lower
+        for token in ("dall-e", "gpt-image", "imagen", "flux", "stable-diffusion", "-image", "image-")
+    ):
         return {
             "id": model_id,
             "label": f"{model_id} (Image generation model)",

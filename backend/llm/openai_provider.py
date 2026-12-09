@@ -122,6 +122,9 @@ class OpenAIProvider(BaseLLMProvider):
                 status_code=400,
             )
 
+        if self.provider_label == "NVIDIA NIM" or "api.nvidia.com" in self.base_url:
+            return await self._generate_nvidia_image(prompt=prompt, model=model)
+
         url = f"{self.base_url}/images/generations"
         payload: dict = {
             "model": model,
@@ -171,6 +174,67 @@ class OpenAIProvider(BaseLLMProvider):
             {
                 "name": "generated-1.png",
                 "mime_type": "image/png",
+                "data": b64_data,
+            }
+        ]
+
+    async def _generate_nvidia_image(
+        self,
+        prompt: str,
+        model: str,
+    ) -> tuple[str, list[dict]]:
+        """Call NVIDIA NIM's /v1/genai/{model} endpoint and parse artifacts[].base64."""
+        clean_model = model.strip().lstrip("/")
+        url = f"https://ai.api.nvidia.com/v1/genai/{clean_model}"
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        }
+        payload: dict = {
+            "prompt": prompt,
+            "width": 1024,
+            "height": 1024,
+            "steps": 4 if "schnell" in clean_model.lower() else 30,
+        }
+        if "flux" in clean_model.lower():
+            payload["mode"] = "base"
+            payload["cfg_scale"] = 3.5
+
+        try:
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                response = await client.post(url, headers=headers, json=payload)
+        except httpx.RequestError as exc:
+            raise LLMProviderError(
+                f"Network error contacting NVIDIA GenAI Image API: {exc}",
+                status_code=502,
+            ) from exc
+
+        if response.status_code >= 400:
+            detail = _extract_openai_error(response)
+            raise LLMProviderError(
+                f"NVIDIA Image API error ({response.status_code}): {detail}",
+                status_code=response.status_code,
+            )
+
+        data = response.json()
+        artifacts = data.get("artifacts") or []
+        b64_data = ""
+        if artifacts and isinstance(artifacts[0], dict):
+            b64_data = artifacts[0].get("base64", "")
+        elif data.get("image"):
+            b64_data = data["image"]
+
+        if not b64_data:
+            raise LLMProviderError("NVIDIA Image API returned no image data.", status_code=502)
+
+        is_png = b64_data.startswith("iVBOR")
+        mime_type = "image/png" if is_png else "image/jpeg"
+        ext = "png" if is_png else "jpg"
+        return "Generated image:", [
+            {
+                "name": f"generated-1.{ext}",
+                "mime_type": mime_type,
                 "data": b64_data,
             }
         ]

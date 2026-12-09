@@ -2,6 +2,7 @@
 
 from config import SUPPORTED_PROVIDERS, AppConfig
 from llm.base import BaseLLMProvider, LLMProviderError
+from llm.cloudflare_provider import CloudflareProvider
 from llm.gemini_provider import GeminiProvider
 from llm.ollama_provider import OllamaProvider
 from llm.openai_provider import OpenAIProvider
@@ -16,6 +17,11 @@ def get_llm_provider(config: AppConfig) -> BaseLLMProvider:
 
     if provider == "gemini":
         return GeminiProvider(api_key=config.api_key)
+    if provider == "cloudflare":
+        return CloudflareProvider(
+            api_key=config.api_key,
+            base_url=config.base_url or meta["default_base_url"],
+        )
     if provider == "ollama":
         return OllamaProvider(base_url=config.base_url or meta["default_base_url"])
 

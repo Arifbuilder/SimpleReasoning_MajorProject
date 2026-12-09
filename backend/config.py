@@ -29,7 +29,9 @@ class AgentSlotConfig:
 class AppConfig:
     provider: str
     model: str
+    image_provider: str
     image_model: str
+    image_base_url: str
     api_key: str
     base_url: str
     agent: str
@@ -49,6 +51,10 @@ SUPPORTED_PROVIDERS = {
         "label": "Google Gemini",
         "default_model": "gemini-3.5-flash-lite",
         "default_image_model": "gemini-3.1-flash-image-preview",
+        "known_image_models": [
+            "gemini-3.1-flash-image-preview",
+            "gemini-2.5-flash-image",
+        ],
         "default_base_url": "",
         "requires_api_key": True,
         "editable_base_url": False,
@@ -57,6 +63,7 @@ SUPPORTED_PROVIDERS = {
         "label": "OpenAI",
         "default_model": "gpt-4o-mini",
         "default_image_model": "gpt-image-1",
+        "known_image_models": ["gpt-image-1", "dall-e-3"],
         "default_base_url": "https://api.openai.com/v1",
         "requires_api_key": True,
         "editable_base_url": False,
@@ -65,14 +72,20 @@ SUPPORTED_PROVIDERS = {
         "label": "Grok (xAI)",
         "default_model": "grok-3-mini",
         "default_image_model": "grok-2-image",
+        "known_image_models": ["grok-2-image"],
         "default_base_url": "https://api.x.ai/v1",
         "requires_api_key": True,
         "editable_base_url": False,
     },
     "nvidia": {
         "label": "NVIDIA NIM",
-        "default_model": "meta/llama-3.3-70b-instruct",
-        "default_image_model": "",
+        "default_model": "minimaxai/minimax-m3.1-flash",
+        "default_image_model": "black-forest-labs/flux.1-schnell",
+        "known_image_models": [
+            "black-forest-labs/flux.1-schnell",
+            "black-forest-labs/flux.1-dev",
+            "stabilityai/stable-diffusion-3-medium",
+        ],
         "default_base_url": "https://integrate.api.nvidia.com/v1",
         "requires_api_key": True,
         "editable_base_url": False,
@@ -81,6 +94,7 @@ SUPPORTED_PROVIDERS = {
         "label": "Groq",
         "default_model": "llama-3.3-70b-versatile",
         "default_image_model": "",
+        "known_image_models": [],
         "default_base_url": "https://api.groq.com/openai/v1",
         "requires_api_key": True,
         "editable_base_url": False,
@@ -89,6 +103,7 @@ SUPPORTED_PROVIDERS = {
         "label": "OpenRouter",
         "default_model": "openai/gpt-4o-mini",
         "default_image_model": "",
+        "known_image_models": [],
         "default_base_url": "https://openrouter.ai/api/v1",
         "requires_api_key": True,
         "editable_base_url": False,
@@ -97,7 +112,17 @@ SUPPORTED_PROVIDERS = {
         "label": "Custom (OpenAI-Compatible)",
         "default_model": "",
         "default_image_model": "",
+        "known_image_models": [],
         "default_base_url": "http://localhost:1234/v1",
+        "requires_api_key": True,
+        "editable_base_url": True,
+    },
+    "cloudflare": {
+        "label": "Cloudflare Workers AI (Image)",
+        "default_model": "@cf/black-forest-labs/flux-1-schnell",
+        "default_image_model": "@cf/black-forest-labs/flux-1-schnell",
+        "known_image_models": ["@cf/black-forest-labs/flux-1-schnell"],
+        "default_base_url": "",
         "requires_api_key": True,
         "editable_base_url": True,
     },
@@ -105,6 +130,7 @@ SUPPORTED_PROVIDERS = {
         "label": "Ollama (Local)",
         "default_model": "llama3.2",
         "default_image_model": "",
+        "known_image_models": [],
         "default_base_url": "http://localhost:11434",
         "requires_api_key": False,
         "editable_base_url": True,
@@ -119,16 +145,27 @@ _initial_base_url = os.getenv(
     "LLM_BASE_URL",
     os.getenv("OLLAMA_BASE_URL", _initial_meta["default_base_url"]),
 ).strip()
+_initial_cf_key = os.getenv("CLOUDFLARE_API_KEY", "").strip()
+_initial_cf_url = os.getenv("CLOUDFLARE_WORKER_URL", "").strip()
+
+_initial_provider_keys: dict[str, str] = {}
+if _initial_key:
+    _initial_provider_keys[_initial_provider] = _initial_key
+if _initial_cf_key:
+    _initial_provider_keys["cloudflare"] = _initial_cf_key
 
 
 def _default_multi_agents(provider: str, model: str, base_url: str) -> list[AgentSlotConfig]:
     """Create 3 default agent slots with distinct reasoning perspectives."""
+    slot_1_model = os.getenv("AGENT_1_MODEL", "").strip() or model
+    slot_2_model = os.getenv("AGENT_2_MODEL", "").strip() or model
+    slot_3_model = os.getenv("AGENT_3_MODEL", "").strip() or model
     return [
         AgentSlotConfig(
             id="agent_1",
             name="Agent 1 (Direct)",
             provider=provider,
-            model=model,
+            model=slot_1_model,
             base_url=base_url,
             api_key="",
             system_prompt=(
@@ -139,7 +176,7 @@ def _default_multi_agents(provider: str, model: str, base_url: str) -> list[Agen
             id="agent_2",
             name="Agent 2 (Analytical)",
             provider=provider,
-            model=model,
+            model=slot_2_model,
             base_url=base_url,
             api_key="",
             system_prompt=(
@@ -151,7 +188,7 @@ def _default_multi_agents(provider: str, model: str, base_url: str) -> list[Agen
             id="agent_3",
             name="Agent 3 (Creative)",
             provider=provider,
-            model=model,
+            model=slot_3_model,
             base_url=base_url,
             api_key="",
             system_prompt=(
@@ -166,11 +203,13 @@ def _default_multi_agents(provider: str, model: str, base_url: str) -> list[Agen
 _runtime_config = AppConfig(
     provider=_initial_provider,
     model=_initial_model,
+    image_provider=os.getenv("LLM_IMAGE_PROVIDER", "").strip().lower(),
     image_model=os.getenv("LLM_IMAGE_MODEL", _initial_meta["default_image_model"]).strip(),
+    image_base_url=os.getenv("LLM_IMAGE_BASE_URL", _initial_cf_url).strip(),
     api_key=_initial_key,
     base_url=_initial_base_url,
     agent=os.getenv("ACTIVE_AGENT", "chatbot").strip().lower(),
-    provider_keys={_initial_provider: _initial_key} if _initial_key else {},
+    provider_keys=_initial_provider_keys,
     multi_agents=_default_multi_agents(_initial_provider, _initial_model, _initial_base_url),
 )
 
@@ -204,8 +243,11 @@ def resolve_api_key_for_provider(provider: str, override_key: str = "") -> str:
 def update_config(
     provider: str | None = None,
     model: str | None = None,
+    image_provider: str | None = None,
     image_model: str | None = None,
+    image_base_url: str | None = None,
     api_key: str | None = None,
+    image_api_key: str | None = None,
     base_url: str | None = None,
     agent: str | None = None,
     evaluator_provider: str | None = None,
@@ -232,14 +274,27 @@ def update_config(
     if model is not None and model.strip():
         _runtime_config.model = model.strip()
 
+    if image_provider is not None:
+        img_prov = image_provider.strip().lower()
+        if img_prov and img_prov not in SUPPORTED_PROVIDERS:
+            raise ValueError(f"Unsupported image provider: {image_provider}")
+        _runtime_config.image_provider = img_prov
+
     if image_model is not None:
         _runtime_config.image_model = image_model.strip()
+
+    if image_base_url is not None:
+        _runtime_config.image_base_url = image_base_url.strip()
 
     # Only replace the stored key when a non-empty key is submitted
     if api_key is not None and api_key.strip():
         cleaned_key = api_key.strip()
         _runtime_config.api_key = cleaned_key
         _runtime_config.provider_keys[_runtime_config.provider] = cleaned_key
+
+    if image_api_key is not None and image_api_key.strip():
+        target_img_prov = _runtime_config.image_provider or _runtime_config.provider
+        _runtime_config.provider_keys[target_img_prov] = image_api_key.strip()
 
     if base_url is not None and base_url.strip():
         _runtime_config.base_url = base_url.strip().rstrip("/")

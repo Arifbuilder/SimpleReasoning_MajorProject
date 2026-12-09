@@ -61,6 +61,7 @@ def _build_config_response() -> ConfigResponse:
             label=meta["label"],
             default_model=meta["default_model"],
             default_image_model=meta["default_image_model"],
+            known_image_models=meta.get("known_image_models", []),
             default_base_url=meta["default_base_url"],
             requires_api_key=meta["requires_api_key"],
             editable_base_url=meta["editable_base_url"],
@@ -85,10 +86,17 @@ def _build_config_response() -> ConfigResponse:
 
     configured_providers = [p for p, key in cfg.provider_keys.items() if key]
 
+    effective_img_provider = cfg.image_provider or cfg.provider
+    effective_img_key = resolve_api_key_for_provider(effective_img_provider)
+
     return ConfigResponse(
         provider=cfg.provider,
         model=cfg.model,
+        image_provider=cfg.image_provider,
         image_model=cfg.image_model,
+        image_base_url=cfg.image_base_url,
+        image_has_api_key=bool(effective_img_key),
+        image_masked_api_key=mask_api_key(effective_img_key),
         base_url=cfg.base_url,
         agent=cfg.agent,
         evaluator_provider=cfg.evaluator_provider,
@@ -121,7 +129,9 @@ async def _run_agent_slot(slot: AgentSlotConfig, messages: list[dict]) -> MultiA
     slot_cfg = AppConfig(
         provider=slot.provider,
         model=slot.model,
+        image_provider="",
         image_model="",
+        image_base_url="",
         api_key=effective_key,
         base_url=slot.base_url,
         agent=slot.id,
@@ -184,8 +194,11 @@ async def save_config(request: ConfigUpdateRequest) -> ConfigResponse:
         update_config(
             provider=request.provider,
             model=request.model,
+            image_provider=request.image_provider,
             image_model=request.image_model,
+            image_base_url=request.image_base_url,
             api_key=request.api_key,
+            image_api_key=request.image_api_key,
             base_url=request.base_url,
             agent=request.agent,
             evaluator_provider=request.evaluator_provider,
@@ -216,7 +229,9 @@ async def fetch_models(request: ModelsRequest) -> ModelsResponse:
     temp_cfg = AppConfig(
         provider=provider_id,
         model=cfg.model,
+        image_provider="",
         image_model=cfg.image_model,
+        image_base_url="",
         api_key=effective_key,
         base_url=effective_base_url,
         agent=cfg.agent,
@@ -272,16 +287,34 @@ async def chat(request: ChatRequest) -> ChatResponse:
                     status_code=400,
                     detail="Enter a text prompt describing the image you want to generate.",
                 )
+            img_provider_id = cfg.image_provider or cfg.provider
+            img_meta = SUPPORTED_PROVIDERS.get(img_provider_id, SUPPORTED_PROVIDERS[cfg.provider])
+            img_base_url = (
+                cfg.image_base_url
+                if img_provider_id == "cloudflare"
+                else (img_meta["default_base_url"] if img_provider_id != cfg.provider else cfg.base_url)
+            )
+            img_cfg = AppConfig(
+                provider=img_provider_id,
+                model=cfg.model,
+                image_provider=img_provider_id,
+                image_model=cfg.image_model,
+                image_base_url=cfg.image_base_url,
+                api_key=resolve_api_key_for_provider(img_provider_id),
+                base_url=img_base_url,
+                agent=agent.agent_id,
+            )
+            img_llm = get_llm_provider(img_cfg)
             reply, generated_images = await agent.run_image(
                 prompt=latest_prompt,
-                llm_provider=llm_provider,
+                llm_provider=img_llm,
                 image_model=cfg.image_model,
             )
             return ChatResponse(
                 reply=reply,
                 attachments=generated_images,
                 responses=[],
-                provider=cfg.provider,
+                provider=img_provider_id,
                 model=cfg.image_model or cfg.model,
                 agent=agent.agent_id,
             )
@@ -347,7 +380,9 @@ async def run_mcts_best_solution(request: MCTSRequest) -> MCTSResponse:
     eval_cfg = AppConfig(
         provider=eval_provider_id,
         model=eval_model,
+        image_provider="",
         image_model="",
+        image_base_url="",
         api_key=eval_key,
         base_url=eval_meta["default_base_url"] if eval_provider_id != cfg.provider else cfg.base_url,
         agent="evaluator",
@@ -389,7 +424,9 @@ async def run_mcts_best_solution(request: MCTSRequest) -> MCTSResponse:
                 AppConfig(
                     provider=target_provider_id,
                     model=target_model,
+                    image_provider="",
                     image_model="",
+                    image_base_url="",
                     api_key=target_key,
                     base_url=target_base_url,
                     agent="generator",

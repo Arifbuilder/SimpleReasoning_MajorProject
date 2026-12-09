@@ -35,18 +35,18 @@ function readFileAsAttachment(file) {
 }
 
 /**
- * Find the latest multi-agent outputs and their preceding user prompt in this chat.
+ * Find the latest multi-agent outputs and their preceding user prompt in multiMessages.
  */
-function findLatestMultiTurn(messages) {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const msg = messages[i];
+function findLatestMultiTurn(multiMessages) {
+  for (let i = multiMessages.length - 1; i >= 0; i -= 1) {
+    const msg = multiMessages[i];
     if (msg.role === "assistant" && msg.responses?.length > 0) {
       let promptText = "";
       let promptMessage = null;
       for (let j = i - 1; j >= 0; j -= 1) {
-        if (messages[j].role === "user") {
-          promptText = messages[j].content || "";
-          promptMessage = messages[j];
+        if (multiMessages[j].role === "user") {
+          promptText = multiMessages[j].content || "";
+          promptMessage = multiMessages[j];
           break;
         }
       }
@@ -61,15 +61,19 @@ function findLatestMultiTurn(messages) {
 }
 
 /**
- * Main conversation view with 4 separate mode tabs:
+ * Main conversation view with 4 isolated mode tabs:
  * Chat, N-Agents Simultaneous, Best Solution (MCTS), and Image.
  */
 export default function ChatWindow({
-  messages,
+  chatMessages,
+  multiMessages,
+  imageMessages,
   bestSolutions,
-  isLoading,
+  loadingMode,
   isMctsLoading,
-  error,
+  tabErrors,
+  globalError,
+  onDismissError,
   onSendMessage,
   onRunMcts,
   config,
@@ -78,25 +82,35 @@ export default function ChatWindow({
   const [input, setInput] = useState("");
   const [mode, setMode] = useState("chat");
   const [pendingAttachments, setPendingAttachments] = useState([]);
-  const [fileError, setFileError] = useState("");
+  const [fileErrors, setFileErrors] = useState({});
   const messagesEndRef = useRef(null);
   const fileInputRef = useRef(null);
 
+  const activeMessages =
+    mode === "multi"
+      ? multiMessages
+      : mode === "image"
+        ? imageMessages
+        : chatMessages;
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
-  }, [messages, bestSolutions, isLoading, isMctsLoading, mode]);
+  }, [activeMessages, bestSolutions, loadingMode, isMctsLoading, mode]);
 
   async function handleFileChange(event) {
     const files = Array.from(event.target.files || []);
     event.target.value = "";
     if (files.length === 0) return;
 
-    setFileError("");
+    setFileErrors((prev) => ({ ...prev, [mode]: "" }));
     try {
       const parsed = await Promise.all(files.map(readFileAsAttachment));
       setPendingAttachments((prev) => [...prev, ...parsed]);
     } catch (err) {
-      setFileError(err.message || "Could not attach selected file.");
+      setFileErrors((prev) => ({
+        ...prev,
+        [mode]: err.message || "Could not attach selected file.",
+      }));
     }
   }
 
@@ -111,12 +125,12 @@ export default function ChatWindow({
 
   function submitMessage() {
     const trimmed = input.trim();
-    if (isLoading || isMctsLoading) return;
+    if (loadingMode || isMctsLoading) return;
 
     if (mode === "best") {
       if (!trimmed) return;
       setInput("");
-      setFileError("");
+      setFileErrors((prev) => ({ ...prev, best: "" }));
       onRunMcts({ promptText: trimmed });
       return;
     }
@@ -124,7 +138,7 @@ export default function ChatWindow({
     if (mode === "image") {
       if (!trimmed) return;
       setInput("");
-      setFileError("");
+      setFileErrors((prev) => ({ ...prev, image: "" }));
       onSendMessage(trimmed, [], "image");
       return;
     }
@@ -133,7 +147,7 @@ export default function ChatWindow({
     const attachmentsToSend = pendingAttachments;
     setInput("");
     setPendingAttachments([]);
-    setFileError("");
+    setFileErrors((prev) => ({ ...prev, [mode]: "" }));
     onSendMessage(trimmed, attachmentsToSend, mode);
   }
 
@@ -145,19 +159,35 @@ export default function ChatWindow({
   }
 
   const slotCount = config?.multi_agents?.length || 3;
-  const latestMulti = findLatestMultiTurn(messages);
+  const latestMulti = findLatestMultiTurn(multiMessages);
 
   const needsKey =
     config &&
     config.provider !== "ollama" &&
     !config.has_api_key;
 
-  const busy = isLoading || isMctsLoading;
+  const busy = Boolean(loadingMode) || isMctsLoading;
   const canSend =
     !busy &&
     (mode === "image" || mode === "best"
       ? Boolean(input.trim())
       : Boolean(input.trim()) || pendingAttachments.length > 0);
+
+  function renderEmptyTitle() {
+    if (mode === "multi") return `${slotCount} Agents Simultaneous`;
+    if (mode === "image") return "Image Generation";
+    return "Deep Reason";
+  }
+
+  function renderEmptyDescription() {
+    if (mode === "multi") {
+      return `Send one prompt here to get ${slotCount} independent model answers side by side. When ready, switch to the Best Solution tab to run MCTS.`;
+    }
+    if (mode === "image") {
+      return "Describe an image below to generate it with your configured Image Model.";
+    }
+    return "Single-agent chat. Send a message, image, or file below (separate from 3 Agents and Best Solution).";
+  }
 
   return (
     <section className="chat-container">
@@ -291,15 +321,10 @@ export default function ChatWindow({
                 </div>
               )}
             </div>
-          ) : messages.length === 0 ? (
+          ) : activeMessages.length === 0 && loadingMode !== mode ? (
             <div className="empty-state">
-              <h1>Deep Reason</h1>
-              <p>
-                Use <strong>Chat</strong> for a single assistant,{" "}
-                <strong>{slotCount} Agents</strong> for simultaneous multi-model
-                answers, <strong>Best Solution</strong> for MCTS selection, or{" "}
-                <strong>Image</strong> to generate images.
-              </p>
+              <h1>{renderEmptyTitle()}</h1>
+              <p>{renderEmptyDescription()}</p>
               {needsKey && (
                 <p className="setup-notice">
                   No API key is configured yet.{" "}
@@ -315,7 +340,7 @@ export default function ChatWindow({
               )}
             </div>
           ) : (
-            messages.map((msg, index) => {
+            activeMessages.map((msg, index) => {
               const isMultiReply = msg.role === "assistant" && msg.responses?.length > 0;
               return (
                 <div
@@ -337,6 +362,10 @@ export default function ChatWindow({
                       {msg.attachments.map((att, attIdx) => {
                         const src =
                           att.previewUrl || `data:${att.mime_type};base64,${att.data}`;
+                        const promptForImage =
+                          index > 0 && activeMessages[index - 1]?.role === "user"
+                            ? activeMessages[index - 1].content
+                            : "";
                         return att.mime_type.startsWith("image/") ? (
                           <div key={attIdx} className="message-image-wrap">
                             <img
@@ -345,13 +374,27 @@ export default function ChatWindow({
                               alt={att.name}
                             />
                             {msg.role === "assistant" && (
-                              <a
-                                className="download-link"
-                                href={src}
-                                download={att.name}
-                              >
-                                Download {att.name}
-                              </a>
+                              <div className="image-actions-row">
+                                <a
+                                  className="download-link"
+                                  href={src}
+                                  download={att.name}
+                                >
+                                  Download {att.name}
+                                </a>
+                                {promptForImage && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-small"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      onSendMessage(promptForImage, [], "image")
+                                    }
+                                  >
+                                    Regenerate
+                                  </button>
+                                )}
+                              </div>
                             )}
                           </div>
                         ) : (
@@ -389,20 +432,36 @@ export default function ChatWindow({
             })
           )}
 
-          {isLoading && mode !== "best" && (
+          {loadingMode === mode && mode !== "best" && (
             <div className="message-row message-assistant">
               <div className="message-role">Deep Reason</div>
               <div className="message-content loading-text">
                 {mode === "multi"
                   ? `Running ${slotCount} agents simultaneously...`
-                  : "Thinking..."}
+                  : mode === "image"
+                    ? "Generating image..."
+                    : "Thinking..."}
               </div>
             </div>
           )}
 
-          {(fileError || error) && (
+          {(fileErrors[mode] || tabErrors?.[mode] || globalError) && (
             <div className="chat-error" role="alert">
-              {fileError || error}
+              <span className="chat-error-text">
+                {fileErrors[mode] || tabErrors?.[mode] || globalError}
+              </span>
+              <button
+                type="button"
+                className="error-close-btn"
+                onClick={() => {
+                  setFileErrors((prev) => ({ ...prev, [mode]: "" }));
+                  onDismissError?.(mode);
+                }}
+                aria-label="Close error message"
+                title="Close"
+              >
+                ×
+              </button>
             </div>
           )}
 
@@ -420,7 +479,7 @@ export default function ChatWindow({
                 onClick={() => setMode("chat")}
                 disabled={busy}
               >
-                Chat
+                Chat{chatMessages.length > 0 ? ` (${Math.ceil(chatMessages.length / 2)})` : ""}
               </button>
               <button
                 type="button"
@@ -428,7 +487,7 @@ export default function ChatWindow({
                 onClick={() => setMode("multi")}
                 disabled={busy}
               >
-                {slotCount} Agents
+                {slotCount} Agents{multiMessages.length > 0 ? ` (${Math.ceil(multiMessages.length / 2)})` : ""}
               </button>
               <button
                 type="button"
@@ -436,7 +495,7 @@ export default function ChatWindow({
                 onClick={() => setMode("best")}
                 disabled={busy}
               >
-                Best Solution
+                Best Solution{bestSolutions.length > 0 ? ` (${bestSolutions.length})` : ""}
               </button>
               <button
                 type="button"
@@ -444,7 +503,7 @@ export default function ChatWindow({
                 onClick={() => setMode("image")}
                 disabled={busy}
               >
-                Image
+                Image{imageMessages.length > 0 ? ` (${Math.ceil(imageMessages.length / 2)})` : ""}
               </button>
             </div>
             {mode === "image" && (
@@ -454,7 +513,7 @@ export default function ChatWindow({
             )}
             {mode === "multi" && (
               <span className="mode-hint">
-                Same prompt sent to {slotCount} agents simultaneously (no auto-MCTS)
+                Separate {slotCount}-agent view (no auto-MCTS)
               </span>
             )}
             {mode === "best" && (
